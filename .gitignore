@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+node_modules/
+venv/
+.chromadb/
+dist/
+build/
+*.mp4
+*.wav

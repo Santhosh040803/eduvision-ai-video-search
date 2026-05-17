@@ -1,0 +1,126 @@
+services:
+  # ── PostgreSQL ─────────────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: videosearch-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-videosearch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-videosearch123}
+      POSTGRES_DB: ${POSTGRES_DB:-videosearch}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-videosearch}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── ChromaDB ───────────────────────────────────────────────────
+  chromadb:
+    # image: chromadb/chroma:latest
+    image: chromadb/chroma:0.4.24
+    container_name: videosearch-chromadb
+    restart: unless-stopped
+    volumes:
+      - chroma_data:/chroma/chroma
+    ports:
+      - "8000:8000"
+    environment:
+      IS_PERSISTENT: "TRUE"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    # healthcheck:
+    #   test: ["CMD-SHELL", "curl -f http://localhost:8000/api/v1/heartbeat || exit 1"]
+    #   interval: 10s
+    #   timeout: 5s
+    #   retries: 5
+
+  # ── Backend (FastAPI) ──────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: videosearch-backend
+    restart: unless-stopped
+    depends_on:
+      - chromadb
+      # postgres:
+      #   condition: service_healthy
+      # chromadb:
+      #   condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-videosearch}:${POSTGRES_PASSWORD:-videosearch123}@postgres:5432/${POSTGRES_DB:-videosearch}
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      VIDEO_DIR: /videos
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
+    volumes:
+      - ./videos:/videos:ro
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Frontend (React + Nginx) ───────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: videosearch-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+
+  # ── Ingestion (run on demand, not always-on) ───────────────────
+  ingestion:
+    build:
+      context: ./ingestion
+      dockerfile: Dockerfile
+    container_name: videosearch-ingestion
+    profiles:
+      - ingest
+    depends_on:
+      - chromadb
+      # postgres:
+      #   condition: service_healthy
+      # chromadb:
+      #   condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-videosearch}:${POSTGRES_PASSWORD:-videosearch123}@postgres:5432/${POSTGRES_DB:-videosearch}
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: 8000
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      WHISPER_MODEL: ${WHISPER_MODEL:-base}
+    volumes:
+      - ./videos:/videos
+    stdin_open: true
+    tty: true
+
+  # ── Ollama (optional local LLM — enable if no OpenAI key) ─────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: videosearch-ollama
+    profiles:
+      - local-llm
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  chroma_data:
+  ollama_data:
